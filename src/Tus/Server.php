@@ -354,7 +354,7 @@ class Server extends AbstractTus
         }
 
         $uploadKey = $this->getUploadKey();
-        $filePath  = $this->uploadDir . '/' . $fileName;
+        $filePath  = $this->uploadDir . '/' . $uploadKey;
 
         if ($this->getRequest()->isFinal()) {
             return $this->handleConcatenation($fileName, $filePath);

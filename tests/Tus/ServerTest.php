@@ -875,14 +875,19 @@ class ServerTest extends TestCase
 
         $this->tusServerMock
             ->shouldReceive('getRequest')
-            ->times(3)
+            ->times(2)
             ->andReturn($requestMock);
 
         $this->tusServerMock->setUploadDir($uploadDir);
 
         $this->tusServerMock
+            ->shouldReceive('getUploadKey')
+            ->once()
+            ->andReturn('test-concat-key');
+
+        $this->tusServerMock
             ->shouldReceive('handleConcatenation')
-            ->with($fileName, $uploadDir . '/' . $fileName)
+            ->with($fileName, $uploadDir . '/test-concat-key')
             ->once()
             ->andReturn(new HttpResponse());
 
@@ -1103,7 +1108,7 @@ class ServerTest extends TestCase
                 'offset' => 0,
                 'checksum' => $checksum,
                 'location' => $location,
-                'file_path' => \dirname(__DIR__, 2) . DIRECTORY_SEPARATOR . 'uploads' . DIRECTORY_SEPARATOR . $fileName,
+                'file_path' => \dirname(__DIR__, 2) . DIRECTORY_SEPARATOR . 'uploads' . DIRECTORY_SEPARATOR . $key,
                 'metadata' => [
                     'filename' => $fileName,
                 ],
@@ -1133,6 +1138,225 @@ class ServerTest extends TestCase
         $this->assertEquals($location, $response->headers->get('location'));
         $this->assertEquals($expiresAt, $response->headers->get('upload-expires'));
         $this->assertEquals('1.0.0', $response->headers->get('tus-resumable'));
+    }
+
+    /**
+     * @test
+     *
+     * @covers ::handlePost
+     */
+    public function it_creates_unique_file_paths_for_same_filename(): void
+    {
+        $keyA      = 'upload-key-aaa';
+        $keyB      = 'upload-key-bbb';
+        $fileName  = 'file.txt';
+        $checksum  = '74f02d6da32082463e382f2274e85fd8eae3e81f739f8959abc91865656e3b3a';
+        $expiresAt = 'Sat, 09 Dec 2017 00:00:00 GMT';
+        $uploadDir = \dirname(__DIR__, 2) . DIRECTORY_SEPARATOR . 'uploads';
+
+        $filePathA = null;
+        $filePathB = null;
+
+        // --- First upload ---
+        $serverMockA = m::mock(TusServer::class)
+            ->shouldAllowMockingProtectedMethods()
+            ->makePartial();
+
+        $serverMockA
+            ->shouldReceive('setCache')
+            ->once()
+            ->with('file')
+            ->andReturnSelf();
+
+        $serverMockA->__construct('file');
+
+        $serverMockA
+            ->shouldReceive('__call')
+            ->andReturn(null);
+
+        $serverMockA
+            ->getResponse()
+            ->setHeaders($this->globalHeaders);
+
+        $requestMockA = m::mock(Request::class, ['file'])->makePartial();
+        $requestMockA
+            ->getRequest()
+            ->headers
+            ->add([
+                'Upload-Metadata' => 'filename ' . base64_encode($fileName),
+                'Upload-Checksum' => $checksum,
+                'Upload-Length' => 10,
+            ]);
+
+        $requestMockA
+            ->getRequest()
+            ->server
+            ->add([
+                'SERVER_NAME' => 'tus.local',
+                'SERVER_PORT' => 80,
+            ]);
+
+        $serverMockA
+            ->shouldReceive('getRequest')
+            ->atLeast()
+            ->once()
+            ->andReturn($requestMockA);
+
+        $serverMockA
+            ->shouldReceive('getUploadKey')
+            ->once()
+            ->andReturn($keyA);
+
+        $serverMockA
+            ->shouldReceive('getClientChecksum')
+            ->once()
+            ->andReturn($checksum);
+
+        $cacheMockA = m::mock(FileStore::class);
+        $cacheMockA
+            ->shouldReceive('get')
+            ->once()
+            ->with($keyA)
+            ->andReturn(['expires_at' => $expiresAt]);
+
+        $cacheMockA
+            ->shouldReceive('setPrefix')
+            ->once()
+            ->andReturnSelf();
+
+        $cacheMockA
+            ->shouldReceive('getTtl')
+            ->once()
+            ->andReturn(86400);
+
+        $cacheMockA
+            ->shouldReceive('set')
+            ->once()
+            ->with($keyA, m::on(function ($data) use (&$filePathA) {
+                $filePathA = $data['file_path'];
+
+                return true;
+            }))
+            ->andReturn(null);
+
+        $eventMockA = m::mock(EventDispatcher::class);
+        $eventMockA
+            ->shouldReceive('dispatch')
+            ->once()
+            ->with(m::type(UploadCreated::class), 'tus-server.upload.created');
+
+        $serverMockA
+            ->shouldReceive('event')
+            ->once()
+            ->andReturn($eventMockA);
+
+        $serverMockA->setCache($cacheMockA);
+
+        $responseA = $serverMockA->handlePost();
+        $this->assertEquals(201, $responseA->getStatusCode());
+
+        // --- Second upload (same filename, different key) ---
+        $serverMockB = m::mock(TusServer::class)
+            ->shouldAllowMockingProtectedMethods()
+            ->makePartial();
+
+        $serverMockB
+            ->shouldReceive('setCache')
+            ->once()
+            ->with('file')
+            ->andReturnSelf();
+
+        $serverMockB->__construct('file');
+
+        $serverMockB
+            ->shouldReceive('__call')
+            ->andReturn(null);
+
+        $serverMockB
+            ->getResponse()
+            ->setHeaders($this->globalHeaders);
+
+        $requestMockB = m::mock(Request::class, ['file'])->makePartial();
+        $requestMockB
+            ->getRequest()
+            ->headers
+            ->add([
+                'Upload-Metadata' => 'filename ' . base64_encode($fileName),
+                'Upload-Checksum' => $checksum,
+                'Upload-Length' => 10,
+            ]);
+
+        $requestMockB
+            ->getRequest()
+            ->server
+            ->add([
+                'SERVER_NAME' => 'tus.local',
+                'SERVER_PORT' => 80,
+            ]);
+
+        $serverMockB
+            ->shouldReceive('getRequest')
+            ->atLeast()
+            ->once()
+            ->andReturn($requestMockB);
+
+        $serverMockB
+            ->shouldReceive('getUploadKey')
+            ->once()
+            ->andReturn($keyB);
+
+        $serverMockB
+            ->shouldReceive('getClientChecksum')
+            ->once()
+            ->andReturn($checksum);
+
+        $cacheMockB = m::mock(FileStore::class);
+        $cacheMockB
+            ->shouldReceive('get')
+            ->once()
+            ->with($keyB)
+            ->andReturn(['expires_at' => $expiresAt]);
+
+        $cacheMockB
+            ->shouldReceive('setPrefix')
+            ->once()
+            ->andReturnSelf();
+
+        $cacheMockB
+            ->shouldReceive('getTtl')
+            ->once()
+            ->andReturn(86400);
+
+        $cacheMockB
+            ->shouldReceive('set')
+            ->once()
+            ->with($keyB, m::on(function ($data) use (&$filePathB) {
+                $filePathB = $data['file_path'];
+
+                return true;
+            }))
+            ->andReturn(null);
+
+        $eventMockB = m::mock(EventDispatcher::class);
+        $eventMockB
+            ->shouldReceive('dispatch')
+            ->once()
+            ->with(m::type(UploadCreated::class), 'tus-server.upload.created');
+
+        $serverMockB
+            ->shouldReceive('event')
+            ->once()
+            ->andReturn($eventMockB);
+
+        $serverMockB->setCache($cacheMockB);
+
+        $responseB = $serverMockB->handlePost();
+        $this->assertEquals(201, $responseB->getStatusCode());
+
+        // Key assertions: same filename, different on-disk paths
+        $this->assertNotEquals($filePathA, $filePathB, 'Two uploads with the same filename must produce different file paths');
+        $this->assertEquals($uploadDir . DIRECTORY_SEPARATOR . $keyA, $filePathA);
+        $this->assertEquals($uploadDir . DIRECTORY_SEPARATOR . $keyB, $filePathB);
     }
 
     /**
